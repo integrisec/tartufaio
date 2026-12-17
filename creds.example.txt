@@ -4,8 +4,15 @@
 # Format:  username:password[:domain]
 #
 #   - The domain field is OPTIONAL; it defaults to WORKGROUP when omitted.
+#   - Two equivalent ways to specify a domain:
+#       1. Colon syntax:     username:password:DOMAIN
+#       2. Backslash syntax: DOMAIN\username:password
+#     (Don't combine both on one line — it's redundant. If you do, the
+#      colon-delimited field wins and the backslash portion is discarded.)
 #   - Passwords may be empty (guest / null session) — just omit everything
 #     after the first colon.
+#   - Passwords may contain colons; the domain is only read from the FINAL
+#     colon-delimited field when it looks like a domain (no spaces).
 #   - Lines beginning with # and blank lines are ignored.
 #   - Credentials are tried in the order listed.
 #
@@ -18,16 +25,16 @@
 # NEVER commit creds.txt or any file containing real credentials.
 # ──────────────────────────────────────────────────────────────────────────────
 
-# Domain administrator
-CORP\Administrator:ExamplePassword1!:CORP
+# Domain administrator (colon syntax)
+Administrator:ExamplePassword1!:CORP
 
-# Regular domain user
-CORP\jsmith:AnotherPassword2@:CORP
+# Regular domain user (backslash syntax — equivalent style, pick whichever you prefer)
+CORP\jsmith:AnotherPassword2@
 
 # Local administrator (no domain needed — defaults to WORKGROUP)
 administrator:LocalAdminPass3#
 
-# Service account
+# Service account (colon syntax)
 svc_backup:ServicePass4$:CORP
 
 # Guest / null session (empty password)

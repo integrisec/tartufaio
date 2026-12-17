@@ -8,6 +8,15 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- `trufflehog` could fail to be found (`command not found`) on subsequent invocations after
+  being auto-installed, because `sudo` often resets `PATH` to a `secure_path` that excludes
+  `/usr/local/bin`. The script now explicitly prepends `/usr/local/bin` to `PATH` at startup.
+- Credentials written with Windows-style `DOMAIN\username` syntax in the username field were
+  silently defaulting to the `WORKGROUP` domain instead of the intended domain, causing
+  authentication failures. The credentials parser (file, `-u` flag, and interactive prompt)
+  now detects and correctly splits `DOMAIN\username` into its domain and username parts.
+
 ---
 
 ## [1.0.0] - 2025-03-14

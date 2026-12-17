@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# tartufaio.sh
+# scan_smb_shares.sh
 #
 # Usage:
 #   sudo ./tartufaio.sh -i <shares_file> -o <output_folder> [OPTIONS]
@@ -50,7 +50,16 @@
 
 set -euo pipefail
 
-# ── Color helpers ─────────────────────────────────────────────────────────────
+# ── PATH fixup ─────────────────────────────────────────────────────────────────
+# sudo often resets PATH to the "secure_path" defined in /etc/sudoers, which
+# frequently excludes /usr/local/bin — the directory the TruffleHog installer
+# writes to. Without this, `trufflehog` is installed successfully but then
+# "not found" on every subsequent invocation within the same sudo session.
+# Prepend it defensively so the binary is always resolvable regardless of the
+# inherited PATH.
+export PATH="/usr/local/bin:${PATH}"
+
+# ── Colour helpers ─────────────────────────────────────────────────────────────
 RED='\033[0;31m'; YELLOW='\033[1;33m'; GREEN='\033[0;32m'
 CYAN='\033[0;36m'; BOLD='\033[1m'; RESET='\033[0m'
 
@@ -107,6 +116,38 @@ done
 [[ -n "$OUTPUT_DIR" ]] || die "Output directory is required (-o)."
 [[ -f "$INPUT_FILE" ]] || die "Shares input file not found: $INPUT_FILE"
 
+# ── Split DOMAIN\user syntax out of a username ─────────────────────────────────
+# Accepts a username and the currently-resolved domain (pass "WORKGROUP" if no
+# explicit domain was given elsewhere). If the username contains a backslash
+# (Windows-style "DOMAIN\user"), splits it and returns the bare username and
+# the backslash-derived domain — unless an explicit domain was already given
+# (i.e. the incoming domain is not the literal default "WORKGROUP"), in which
+# case the explicit domain wins and the backslash portion is still stripped
+# from the username.
+#
+# Usage:  split_domain_user "<user>" "<current_domain>"
+#         then read the globals SPLIT_USER and SPLIT_DOMAIN
+SPLIT_USER=""
+SPLIT_DOMAIN=""
+split_domain_user() {
+    local raw_user="$1" current_domain="$2"
+    SPLIT_USER="$raw_user"
+    SPLIT_DOMAIN="$current_domain"
+
+    if [[ "$raw_user" == *\\* ]]; then
+        local backslash_domain="${raw_user%%\\*}"
+        local backslash_user="${raw_user#*\\}"
+        if [[ -n "$backslash_domain" && -n "$backslash_user" ]]; then
+            SPLIT_USER="$backslash_user"
+            # Only apply the backslash-derived domain if no explicit domain
+            # was already supplied elsewhere (still the WORKGROUP default).
+            if [[ "$current_domain" == "WORKGROUP" ]]; then
+                SPLIT_DOMAIN="$backslash_domain"
+            fi
+        fi
+    fi
+}
+
 # ── Load credentials ───────────────────────────────────────────────────────────
 # Priority: -c file  >  -u/-p/-d flags  >  interactive prompt
 load_credentials() {
@@ -162,6 +203,15 @@ load_credentials() {
                 continue
             fi
 
+            # ── DOMAIN\user syntax ──────────────────────────────────────────────
+            # Many people naturally write Windows-style "DOMAIN\username" in the
+            # username field rather than using a separate colon-delimited domain
+            # field. Detect and split it. An explicit colon-delimited domain
+            # field (set above, so $d is no longer "WORKGROUP") takes precedence.
+            split_domain_user "$u" "$d"
+            u="$SPLIT_USER"
+            d="$SPLIT_DOMAIN"
+
             CRED_USERS+=("$u")
             CRED_PASSES+=("$p")
             CRED_DOMAINS+=("$d")
@@ -177,10 +227,13 @@ load_credentials() {
             read -rsp "SMB Password for '${SINGLE_USER}': " SINGLE_PASS
             echo
         fi
-        CRED_USERS=("$SINGLE_USER")
+        # -d defaults to "WORKGROUP" unless the caller explicitly set it, so a
+        # DOMAIN\user in -u still gets honoured when -d was left at default.
+        split_domain_user "$SINGLE_USER" "$SINGLE_DOMAIN"
+        CRED_USERS=("$SPLIT_USER")
         CRED_PASSES=("$SINGLE_PASS")
-        CRED_DOMAINS=("$SINGLE_DOMAIN")
-        info "Using single credential: ${SINGLE_USER}@${SINGLE_DOMAIN}"
+        CRED_DOMAINS=("$SPLIT_DOMAIN")
+        info "Using single credential: ${SPLIT_USER}@${SPLIT_DOMAIN}"
 
     else
         # ── Interactive prompt ─────────────────────────────────────────────────
@@ -191,9 +244,10 @@ load_credentials() {
         read -rsp "SMB Password: " p; echo
         read -rp  "SMB Domain   [WORKGROUP]: " d
         d="${d:-WORKGROUP}"
-        CRED_USERS=("$u")
+        split_domain_user "$u" "$d"
+        CRED_USERS=("$SPLIT_USER")
         CRED_PASSES=("$p")
-        CRED_DOMAINS=("$d")
+        CRED_DOMAINS=("$SPLIT_DOMAIN")
     fi
 }
 
@@ -422,15 +476,15 @@ print_banner() {
 
   +------------------------------------------------------------------+
   |                                                                  |
-  |                    T  A  R  T  U  F  A  I  O                     |
-  |                     SMB Share Secret Scanner                     |
-  |                    "il cacciatore di tartufi"                    |
+  |     T  A  R  T  U  F  A  I  O                                   |
+  |        SMB Share Secret Scanner                                  |
+  |        "il cacciatore di tartufi"                                |
   |                                                                  |
   |          _______                                                 |
   |         (_______) .---.                                          |
   |         ( o   o )/     \           _______                       |
   |          \ ___ / | BAG |          / o   o \                      |
-  |           \___/   \___/          (  (vvv)  )~~  *sniff sniff*    |
+  |           \___/   \___/          (  (vvv)  )~~  *sniff sniff*   |
   |           /| |\     |             \_______/                      |
   |          / | | \    | <-- stick      | |                         |
   |         /  | |  \   |            ~~~-+-+~~~                      |

@@ -64,7 +64,7 @@ multiple shares and credential sets need to be evaluated quickly.
 ## Installation
 
 ```bash
-git clone https://github.com/integrisec/tartufaio.git
+git clone https://github.com/youruser/tartufaio.git
 cd tartufaio
 chmod +x tartufaio.sh
 ```
@@ -79,12 +79,12 @@ sudo ./tartufaio.sh -i <shares_file> -o <output_folder> [OPTIONS]
 
 ## Example Usage
 
-1) `nxc smb ~/targets.txt -u 'DOMAIN\USER' -p 'PASSWORD' --log ~/results.txt --shares`
-2) `grep -aE "(READ|WRITE|READ,WRITE)" ~/results.txt | sed '/IPC\$\|print\$\|NETLOGON\|SYSVOL/d' > ~/smb-targets.txt`
-3) `awk '{printf "\\\\%s\\%s\r\n", $9, $12}' ~/smb-targets.txt > tartufaio-targets.txt # For IPs`
+1) ```nxc smb ~/targets.txt -u 'DOMAIN\USER' -p 'PASSWORD' --log ~/results.txt --shares```
+2) ```grep -aE "(READ|WRITE|READ,WRITE)" ~/results.txt | sed '/IPC\$\|print\$\|NETLOGON\|SYSVOL/d' > ~/smb-targets.txt```
+3) ```awk '{printf "\\\\%s\\%s\r\n", $9, $12}' ~/smb-targets.txt > tartufaio-targets.txt # For IPs```
    or
-   `awk '{printf "\\\\%s.DOMAIN_FQDN\\%s\r\n", $11, $12}' ~/smb-targets.txt > ~/tartufaio-targets.txt # For hostnames`
-4) `sudo tartufaio.sh -i ~/tartufaio-targets.txt -o ~/tartufaio-results -c ~/creds.txt # or -p 'USER' -p 'PASSWORD' -d 'DOMAIN'`
+   ```awk '{printf "\\\\%s.DOMAIN_FQDN\\%s\r\n", $11, $12}' ~/smb-targets.txt > ~/tartufaio-targets.txt # For hostnames```
+4) ```sudo ./tartufaio.sh -i ~/tartufaio-targets.txt -o ~/tartufaio-results -c ~/creds.txt # or -p 'USER' -p 'PASSWORD' -d 'DOMAIN'```
 5) Profit!
 
 ### Options
@@ -94,7 +94,7 @@ sudo ./tartufaio.sh -i <shares_file> -o <output_folder> [OPTIONS]
 | `-i <file>` | UNC/SMB shares input file | *(required)* |
 | `-o <dir>` | Output folder for scan logs | *(required)* |
 | `-c <file>` | Credentials file (`user:pass[:domain]` per line) | *(prompted if omitted)* |
-| `-u <user>` | Single SMB username (alternative to `-c`) | — |
+| `-u <user>` | Single SMB username — `DOMAIN\user` syntax accepted (alternative to `-c`) | — |
 | `-p <pass>` | Single SMB password (alternative to `-c`) | — |
 | `-d <domain>` | SMB domain/workgroup for use with `-u`/`-p` | `WORKGROUP` |
 | `-m <dir>` | Base directory for the mount point | `/mnt/smb_scan` |
@@ -129,13 +129,26 @@ lines are ignored.
 Format: `username:password[:domain]` — one set per line. The domain field is optional and
 defaults to `WORKGROUP`. Passwords may be empty (guest / null session).
 
-Colons inside passwords are supported. The parser splits on the **first** colon to extract
-the username, and treats the **last** colon-delimited token as the domain (when it is
-non-empty and contains no spaces). Everything in between is the password.
+**Two ways to specify a domain** (both are supported, and may even be mixed on the same line):
+
+1. **Colon syntax** — append the domain as a third, colon-delimited field:
+   `username:password:DOMAIN`
+2. **Backslash syntax** — write the domain directly in the username field, Windows-style:
+   `DOMAIN\username:password`
+
+If both are present (`DOMAIN\username:password:OTHERDOMAIN`), the explicit colon-delimited
+domain field wins; the backslash is still stripped from the username either way.
+
+Colons inside passwords are also supported. The parser splits on the **first** colon to
+extract the username, and treats the **last** colon-delimited token as the domain (when it
+is non-empty and contains no spaces). Everything in between is the password.
 
 ```
-# Domain admin
-CORP\jsmith:P@ssw0rd!:CORP
+# Colon syntax
+jsmith:P@ssw0rd!:CORP
+
+# Backslash syntax — equivalent to the line above
+CORP\jsmith:P@ssw0rd!
 
 # Password containing colons
 jsmith:P@ss:w0rd!:CORP
@@ -207,8 +220,8 @@ Each log file begins with a header identifying the share and the credential used
 
 ## Disclaimer
 
-This tool is intended for **authorized security testing only**. Only run it against systems
-you own or have explicit written permission to test. Unauthorized access to computer systems
+This tool is intended for **authorised security testing only**. Only run it against systems
+you own or have explicit written permission to test. Unauthorised access to computer systems
 is illegal. The authors accept no liability for misuse.
 
 ---
