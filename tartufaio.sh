@@ -390,6 +390,7 @@ on_skip() {
 
 # on_abort: stop the whole run after cleaning up the current share.
 on_abort() {
+    echo "[TRACE] on_abort fired  (was ABORT_REQUESTED=$ABORT_REQUESTED, TRUFFLEHOG_PID=$TRUFFLEHOG_PID)" >&2
     ABORT_REQUESTED=true
     warn "[ABORT] Abort requested — finishing current step and stopping..."
     if [[ -n "$TRUFFLEHOG_PID" ]] && kill -0 "$TRUFFLEHOG_PID" 2>/dev/null; then
@@ -434,6 +435,7 @@ start_key_watcher() {
             cmd="${cmd,,}"
             cmd="${cmd#"${cmd%%[![:space:]]*}"}"
             cmd="${cmd%"${cmd##*[![:space:]]}"}"
+            echo "[TRACE] key watcher read: '$cmd'" >&2
             case "$cmd" in
                 s|skip)        kill -USR1 "$MAIN_PID" 2>/dev/null || true ;;
                 q|quit|abort)  kill -INT  "$MAIN_PID" 2>/dev/null || true ;;
@@ -552,25 +554,31 @@ run_scan() {
     done
     TRUFFLEHOG_PID=""
 
+    echo "[TRACE] run_scan decision point: unc=$unc SKIP_CURRENT=$SKIP_CURRENT ABORT_REQUESTED=$ABORT_REQUESTED scan_exit=$scan_exit" >&2
+
     if [[ "$SKIP_CURRENT" == true ]]; then
         warn "Scan of $unc skipped by user request."
         echo "[SKIPPED]      $unc  (credential: ${cred_label})" >> "${OUTPUT_DIR}/scan_errors.log"
+        echo "[TRACE] run_scan returning 2 (skipped)" >&2
         return 2
     fi
 
     if [[ "$ABORT_REQUESTED" == true ]]; then
         warn "Scan of $unc interrupted — aborting run."
         echo "[ABORTED]      $unc  (credential: ${cred_label})" >> "${OUTPUT_DIR}/scan_errors.log"
+        echo "[TRACE] run_scan returning 3 (aborted)" >&2
         return 3
     fi
 
     if [[ $scan_exit -eq 0 ]]; then
         success "Scan complete — log: $logfile"
+        echo "[TRACE] run_scan returning 0 (success)" >&2
         return 0
     else
         warn "TruffleHog exited non-zero (check $logfile)"
         echo "[SCAN ERROR]   $unc  (credential: ${cred_label})" \
             >> "${OUTPUT_DIR}/scan_errors.log"
+        echo "[TRACE] run_scan returning 1 (scan error, exit=$scan_exit)" >&2
         return 1
     fi
 }
@@ -647,6 +655,7 @@ scan_share() {
 
         local run_rc=0
         run_scan "$unc" "$cred_label" "$logfile" || run_rc=$?
+        echo "[TRACE] scan_share: run_scan returned run_rc=$run_rc  ABORT_REQUESTED=$ABORT_REQUESTED" >&2
         do_umount "$unc"
 
         if [[ $run_rc -eq 2 ]]; then
@@ -668,6 +677,8 @@ scan_share() {
     done
 
     CURRENT_SHARE_NAME=""
+
+    echo "[TRACE] scan_share: final result=$result for $unc" >&2
 
     case "$result" in
         skipped)
@@ -749,6 +760,7 @@ main() {
 
         local rc=0
         scan_share "$line" || rc=$?
+        echo "[TRACE] main loop: scan_share('$line') rc=$rc  ABORT_REQUESTED=$ABORT_REQUESTED  CURRENT_SHARE_NUM=$CURRENT_SHARE_NUM" >&2
 
         case $rc in
             0) (( SUCCESS_COUNT++ )) || true ;;
@@ -758,6 +770,8 @@ main() {
         esac
 
     done < "$INPUT_FILE"
+
+    echo "[TRACE] main loop exited: ABORT_REQUESTED=$ABORT_REQUESTED  CURRENT_SHARE_NUM=$CURRENT_SHARE_NUM" >&2
 
     echo
     if [[ "$ABORT_REQUESTED" == true ]]; then

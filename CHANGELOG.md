@@ -28,6 +28,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   one-line warning if it ever genuinely loses access to `/dev/tty`, instead of dying silently.
 - The main loop now breaks immediately in the same iteration once a share reports it was
   aborted, instead of waiting until the top of the next loop iteration to notice.
+
+### Diagnostics (temporary)
+- Added `[TRACE]` lines (to stderr) at every step of the abort/skip signal path — the keyboard
+  watcher's parsed command, `on_abort` firing, `run_scan`'s post-wait decision point, and each
+  function's return code as it propagates back up to the main loop. These are unconditional for
+  now, to pin down a report that `q`/Ctrl-C stops the current share's scan but then the run
+  proceeds to the next share instead of halting (not reproducible yet in testing). They'll be
+  removed or put behind a `-v`/debug flag once the root cause is confirmed.
 - `-o <dir>` (and `-m <dir>`) with a trailing slash (e.g. `-o ~/secrets/`) produced a double
   slash in derived paths, such as `~/secrets//scan_errors.log`. Trailing slashes are now
   stripped right after argument validation.
