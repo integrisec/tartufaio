@@ -735,13 +735,18 @@ scan_share() {
 
 # ── ASCII art banner ──────────────────────────────────────────────────────────
 print_banner() {
-    cat << 'BANNER'
+    local version_line
+    version_line="v${TARTUFAIO_VERSION}"
+    printf -v version_line '%-66s' "        $version_line"
+
+    cat << BANNER
 
   +------------------------------------------------------------------+
   |                                                                  |
   |     T  A  R  T  U  F  A  I  O                                   |
   |        SMB Share Secret Scanner                                  |
   |        "il cacciatore di tartufi"                                |
+  |${version_line}|
   |                                                                  |
   |          _______                                                 |
   |         (_______) .---.                                          |
