@@ -16,9 +16,15 @@
 #   The domain field is optional; it defaults to WORKGROUP when omitted.
 #   Lines starting with # and blank lines are ignored.
 #
+#   Two equivalent ways to specify a domain:
+#     1. Colon syntax:     username:password:DOMAIN
+#     2. Backslash syntax: DOMAIN\username:password
+#
 #   Example:
-#     # domain admin
-#     CORP\jsmith:P@ssw0rd!:CORP
+#     # domain admin (colon syntax)
+#     jsmith:P@ssw0rd!:CORP
+#     # domain admin (backslash syntax — equivalent)
+#     CORP\jsmith:P@ssw0rd!
 #     # local fallback account
 #     administrator:Welcome1
 #     # guest / null session
@@ -33,7 +39,7 @@
 #   -o <dir>      Path to the output folder for scan logs        (required)
 #   -c <file>     Path to the credentials file                   (required
 #                   unless -u/-p are used for a single credential)
-#   -u <user>     Single SMB username  (alternative to -c)
+#   -u <user>     Single SMB username  (alternative to -c; DOMAIN\user syntax ok)
 #   -p <pass>     Single SMB password  (alternative to -c)
 #   -d <domain>   SMB domain/workgroup used with -u/-p (default: WORKGROUP)
 #   -m <dir>      Base directory for the mount point (default: /mnt/smb_scan)
@@ -41,6 +47,15 @@
 #                   successful mount. Each working credential gets its own
 #                   scan and log file (e.g. trufflehog_server_share_2.log).
 #   -h            Show this help message
+#
+# ── Interactive controls (while running, type the letter then press Enter) ───
+#   s             Skip the share currently being scanned and move to the next
+#   q             Abort the entire run and exit (Ctrl-C does the same thing)
+#   p   (or just press Enter with no letter)   Show current progress/status
+#
+#   These controls require stdin to be an interactive terminal. If none is
+#   detected (e.g. run from cron or with stdin redirected), only Ctrl-C
+#   (abort) is available.
 #
 # Requirements:
 #   - Must be run as root (or with sudo) for mount/umount privileges
@@ -85,6 +100,19 @@ CRED_USERS=()
 CRED_PASSES=()
 CRED_DOMAINS=()
 
+# ── Run-control state (interactive skip/abort/status) ──────────────────────────
+MAIN_PID=$$          # the top-level script PID; keyboard watcher signals this
+ABORT_REQUESTED=false
+SKIP_CURRENT=false
+TRUFFLEHOG_PID=""    # PID of the currently-running trufflehog process, if any
+KEYWATCH_PID=""      # PID of the background keyboard-listener subshell, if any
+TOTAL_SHARES=0
+CURRENT_SHARE_NUM=0
+CURRENT_SHARE_NAME=""
+SUCCESS_COUNT=0
+FAIL_COUNT=0
+SKIP_COUNT=0
+
 # ── Usage ──────────────────────────────────────────────────────────────────────
 usage() {
     grep '^#' "$0" | grep -v '#!/' | sed 's/^# \{0,2\}//'
@@ -109,7 +137,7 @@ while getopts ":i:o:c:u:p:d:m:ah" opt; do
 done
 
 # ── Privilege check ────────────────────────────────────────────────────────────
-[[ $EUID -eq 0 ]] || die "This script must be run as root (try: sudo tartufaio.sh $*)"
+[[ $EUID -eq 0 ]] || die "This script must be run as root (try: sudo ./tartufaio.sh $*)"
 
 # ── Validate required arguments ────────────────────────────────────────────────
 [[ -n "$INPUT_FILE" ]] || die "Shares input file is required (-i)."
@@ -312,8 +340,99 @@ setup_mount_base() {
     info "Mount point: $MOUNT_POINT"
 }
 
-# ── Cleanup: unmount & remove mount base ───────────────────────────────────────
+# ── Count total shares up front (for progress reporting) ───────────────────────
+count_total_shares() {
+    local count=0
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        (( count++ )) || true
+    done < "$INPUT_FILE"
+    TOTAL_SHARES=$count
+}
+
+# ── Status / progress report (triggered by 'p'+Enter, or SIGUSR2) ─────────────
+print_status() {
+    local elapsed=$SECONDS
+    local mm=$(( elapsed / 60 ))
+    local ss=$(( elapsed % 60 ))
+    {
+        echo
+        echo -e "${BOLD}── Status ───────────────────────────────────────${RESET}"
+        echo "  Elapsed       : ${mm}m ${ss}s"
+        echo "  Progress      : ${CURRENT_SHARE_NUM} / ${TOTAL_SHARES} share(s)"
+        echo "  Current share : ${CURRENT_SHARE_NAME:-(between shares)}"
+        echo "  Succeeded     : ${SUCCESS_COUNT}"
+        echo "  Failed        : ${FAIL_COUNT}"
+        echo "  Skipped       : ${SKIP_COUNT}"
+        echo -e "${BOLD}──────────────────────────────────────────────────${RESET}"
+        echo
+    } >&2
+}
+
+# ── Signal handlers for interactive controls ────────────────────────────────────
+# on_skip: abandon the share currently being scanned and move to the next one.
+on_skip() {
+    SKIP_CURRENT=true
+    warn "[SKIP] Skip requested — stopping current share scan..."
+    if [[ -n "$TRUFFLEHOG_PID" ]] && kill -0 "$TRUFFLEHOG_PID" 2>/dev/null; then
+        kill -TERM "$TRUFFLEHOG_PID" 2>/dev/null || true
+    fi
+}
+
+# on_abort: stop the whole run after cleaning up the current share.
+on_abort() {
+    ABORT_REQUESTED=true
+    warn "[ABORT] Abort requested — finishing current step and stopping..."
+    if [[ -n "$TRUFFLEHOG_PID" ]] && kill -0 "$TRUFFLEHOG_PID" 2>/dev/null; then
+        kill -TERM "$TRUFFLEHOG_PID" 2>/dev/null || true
+    fi
+}
+
+# on_status: just report progress; does not interrupt anything.
+on_status() {
+    print_status
+}
+
+# ── Background keyboard listener ────────────────────────────────────────────────
+# Reads simple line-based commands from the controlling terminal so the user
+# can skip/abort/check status without needing raw/no-echo terminal modes.
+# Requires stdin to be an interactive terminal; silently does nothing otherwise
+# (Ctrl-C still works for abort either way, since it's a real signal).
+start_key_watcher() {
+    if [[ ! -t 0 ]]; then
+        info "No interactive terminal detected — 's'/'p' controls disabled (Ctrl-C to abort still works)."
+        return
+    fi
+
+    (
+        # Reset inherited traps in the subshell so it only ever does its own job.
+        trap - USR1 USR2 INT TERM
+        while IFS= read -r cmd < /dev/tty; do
+            # Trim whitespace and lowercase (pure bash, no extra processes)
+            cmd="${cmd,,}"
+            cmd="${cmd#"${cmd%%[![:space:]]*}"}"
+            cmd="${cmd%"${cmd##*[![:space:]]}"}"
+            case "$cmd" in
+                s|skip)        kill -USR1 "$MAIN_PID" 2>/dev/null || true ;;
+                q|quit|abort)  kill -INT  "$MAIN_PID" 2>/dev/null || true; break ;;
+                p|status|"")   kill -USR2 "$MAIN_PID" 2>/dev/null || true ;;
+            esac
+        done
+    ) &
+    KEYWATCH_PID=$!
+}
+
+# ── Cleanup: unmount, stop background helpers, remove mount base ───────────────
 cleanup() {
+    if [[ -n "$TRUFFLEHOG_PID" ]] && kill -0 "$TRUFFLEHOG_PID" 2>/dev/null; then
+        kill -TERM "$TRUFFLEHOG_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$KEYWATCH_PID" ]] && kill -0 "$KEYWATCH_PID" 2>/dev/null; then
+        kill "$KEYWATCH_PID" 2>/dev/null || true
+    fi
     if [[ -n "$MOUNT_POINT" ]] && mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
         warn "Cleaning up: unmounting $MOUNT_POINT"
         umount "$MOUNT_POINT" 2>/dev/null || true
@@ -367,6 +486,10 @@ try_mount() {
 
 # ── Run TruffleHog against the currently-mounted share and write a log ─────────
 # Args: $1 = unc  $2 = credential label  $3 = log file path
+# Return codes: 0 = scan completed cleanly
+#               1 = scan completed but trufflehog exited non-zero
+#               2 = skipped by user ('s'+Enter)
+#               3 = aborted by user ('q'+Enter or Ctrl-C)
 run_scan() {
     local unc="$1" cred_label="$2" logfile="$3"
 
@@ -379,12 +502,39 @@ run_scan() {
         echo "# ─────────────────────────────────────────────"
     } > "$logfile"
 
-    if trufflehog filesystem "$MOUNT_POINT" 2>&1 | tee -a "$logfile"; then
+    # Run trufflehog in the background so its PID is trackable and it can be
+    # signaled (skipped/aborted) while still streaming output live via tee.
+    # Using process substitution (rather than a `| tee` pipeline) keeps $! as
+    # trufflehog's own PID instead of tee's.
+    trufflehog filesystem "$MOUNT_POINT" > >(tee -a "$logfile") 2>&1 &
+    TRUFFLEHOG_PID=$!
+
+    local scan_exit=0
+    if ! wait "$TRUFFLEHOG_PID"; then
+        scan_exit=$?
+    fi
+    TRUFFLEHOG_PID=""
+
+    if [[ "$SKIP_CURRENT" == true ]]; then
+        warn "Scan of $unc skipped by user request."
+        echo "[SKIPPED]      $unc  (credential: ${cred_label})" >> "${OUTPUT_DIR}/scan_errors.log"
+        return 2
+    fi
+
+    if [[ "$ABORT_REQUESTED" == true ]]; then
+        warn "Scan of $unc interrupted — aborting run."
+        echo "[ABORTED]      $unc  (credential: ${cred_label})" >> "${OUTPUT_DIR}/scan_errors.log"
+        return 3
+    fi
+
+    if [[ $scan_exit -eq 0 ]]; then
         success "Scan complete — log: $logfile"
+        return 0
     else
         warn "TruffleHog exited non-zero (check $logfile)"
         echo "[SCAN ERROR]   $unc  (credential: ${cred_label})" \
             >> "${OUTPUT_DIR}/scan_errors.log"
+        return 1
     fi
 }
 
@@ -403,23 +553,35 @@ do_umount() {
 # ── Scan a single share (iterating through credential sets) ────────────────────
 # In default mode: stop at the first successful credential.
 # With -a (TRY_ALL): attempt every credential, scanning once per working set.
+# Return codes: 0 = success   1 = all credentials failed
+#               2 = skipped by user          3 = aborted by user
 scan_share() {
     local unc_raw="$1"
     local unc
     unc=$(normalize_unc "$unc_raw")
 
+    CURRENT_SHARE_NAME="$unc"
+    SKIP_CURRENT=false   # reset per-share skip flag
+
     local base_log="${OUTPUT_DIR}/$(log_filename "$unc")"
     local cred_count="${#CRED_USERS[@]}"
     local any_mounted=false
     local scan_index=0   # counts successful scans for unique log naming
+    local result="fail"  # fail | success | skipped | aborted
 
     info "──────────────────────────────────────────────────"
-    info "Target   : $unc"
+    info "Target   : $unc  (share ${CURRENT_SHARE_NUM}/${TOTAL_SHARES})"
     info "Mode     : $( [[ "$TRY_ALL" == true ]] && echo "try ALL credentials (-a)" || echo "stop at first success" )"
     info "Trying $cred_count credential set(s)..."
+    info "  [controls] 's'+Enter skip share | 'q'+Enter or Ctrl-C abort | 'p'+Enter status"
 
     local i
     for (( i = 0; i < cred_count; i++ )); do
+        if [[ "$ABORT_REQUESTED" == true ]]; then
+            result="aborted"
+            break
+        fi
+
         local u="${CRED_USERS[$i]}"
         local p="${CRED_PASSES[$i]}"
         local d="${CRED_DOMAINS[$i]}"
@@ -446,8 +608,19 @@ scan_share() {
             logfile="${base_log%.log}_${scan_index}.log"
         fi
 
-        run_scan "$unc" "$cred_label" "$logfile"
+        local run_rc=0
+        run_scan "$unc" "$cred_label" "$logfile" || run_rc=$?
         do_umount "$unc"
+
+        if [[ $run_rc -eq 2 ]]; then
+            result="skipped"
+            break
+        elif [[ $run_rc -eq 3 ]]; then
+            result="aborted"
+            break
+        fi
+
+        result="success"
 
         # In default (first-success) mode, stop here
         if [[ "$TRY_ALL" == false ]]; then
@@ -456,6 +629,18 @@ scan_share() {
 
         info "  (-a) Continuing to next credential set..."
     done
+
+    CURRENT_SHARE_NAME=""
+
+    case "$result" in
+        skipped)
+            SKIP_COUNT=$((SKIP_COUNT + 1))
+            return 2
+            ;;
+        aborted)
+            return 3
+            ;;
+    esac
 
     if [[ "$any_mounted" == false ]]; then
         error "All $cred_count credential set(s) exhausted — cannot mount $unc"
@@ -499,36 +684,57 @@ BANNER
 main() {
     print_banner
 
+    # Interactive controls: skip current share, abort entire run, check status.
+    # Set these before anything else so the whole run (including setup steps)
+    # is covered by Ctrl-C/abort handling.
+    trap on_skip   USR1
+    trap on_status USR2
+    trap on_abort  INT TERM
+
     load_credentials
     install_cifs_utils
     install_trufflehog
     setup_mount_base
+    count_total_shares
+    start_key_watcher
 
-    local total=0 success_count=0 fail_count=0
+    info "Controls: 's'+Enter = skip current share | 'q'+Enter or Ctrl-C = abort | 'p'+Enter = status"
 
     while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$ABORT_REQUESTED" == true ]] && break
+
         # Trim leading/trailing whitespace
         line="${line#"${line%%[![:space:]]*}"}"
         line="${line%"${line##*[![:space:]]}"}"
         [[ -z "$line" || "$line" == \#* ]] && continue
 
-        (( total++ )) || true
+        (( CURRENT_SHARE_NUM++ )) || true
 
-        if scan_share "$line"; then
-            (( success_count++ )) || true
-        else
-            (( fail_count++ )) || true
-        fi
+        local rc=0
+        scan_share "$line" || rc=$?
+
+        case $rc in
+            0) (( SUCCESS_COUNT++ )) || true ;;
+            2) : ;;   # skip already counted inside scan_share
+            3) ABORT_REQUESTED=true ;;
+            *) (( FAIL_COUNT++ )) || true ;;
+        esac
 
     done < "$INPUT_FILE"
 
     echo
-    echo -e "${BOLD}=== Scan Summary ===${RESET}"
-    echo -e "  Total shares      : ${total}"
-    echo -e "  ${GREEN}Succeeded${RESET}         : ${success_count}"
-    echo -e "  ${RED}Failed${RESET}            : ${fail_count}"
+    if [[ "$ABORT_REQUESTED" == true ]]; then
+        echo -e "${YELLOW}${BOLD}=== Run Aborted by User ===${RESET}"
+    else
+        echo -e "${BOLD}=== Scan Summary ===${RESET}"
+    fi
+    echo -e "  Shares processed  : ${CURRENT_SHARE_NUM} / ${TOTAL_SHARES}"
+    echo -e "  ${GREEN}Succeeded${RESET}         : ${SUCCESS_COUNT}"
+    echo -e "  ${RED}Failed${RESET}            : ${FAIL_COUNT}"
+    echo -e "  ${YELLOW}Skipped${RESET}           : ${SKIP_COUNT}"
     echo -e "  Credential sets   : ${#CRED_USERS[@]}"
     echo -e "  Mode              : $( [[ "$TRY_ALL" == true ]] && echo "try ALL credentials (-a)" || echo "stop at first success" )"
+    echo -e "  Elapsed           : $(( SECONDS / 60 ))m $(( SECONDS % 60 ))s"
     echo -e "  Output folder     : ${OUTPUT_DIR}"
     [[ -f "${OUTPUT_DIR}/scan_errors.log" ]] && \
         echo -e "  ${YELLOW}Error log${RESET}         : ${OUTPUT_DIR}/scan_errors.log"

@@ -41,6 +41,8 @@ multiple shares and credential sets need to be evaluated quickly.
   log for each successful mount (useful for spotting permission differences between accounts)
 - Auto-installs `cifs-utils` (via `apt`, `dnf`, or `yum`) and TruffleHog if not present
 - Mounts shares **read-only** — no modifications to target systems
+- **Interactive run controls** — skip the current share, abort the whole run, or check
+  progress at any time without killing the process (`s` / `q` / `p` + Enter)
 - Cleans up mount points automatically, even on crash or Ctrl-C (`trap EXIT`)
 - Color-coded output; scan summary at the end
 - Log filenames encode the actual server and share name:
@@ -104,6 +106,29 @@ sudo ./tartufaio.sh -i <shares_file> -o <output_folder> [OPTIONS]
 ### Credential priority
 
 `-c` credentials file > `-u`/`-p`/`-d` flags > interactive prompt
+
+---
+
+### Interactive controls
+
+While a scan is running, type a letter and press **Enter** in the same terminal:
+
+| Key | Action |
+|---|---|
+| `s` | Skip the share currently being scanned and move on to the next one |
+| `q` | Abort the entire run and exit (same effect as **Ctrl-C**) |
+| `p` *(or just press Enter with nothing typed)* | Print current progress: elapsed time, shares processed, current target, success/fail/skip counts |
+
+These controls require stdin to be an interactive terminal. If the script is run from cron,
+a pipe, or anywhere else without a TTY, the `s`/`p` controls are unavailable (a one-line
+notice is printed) — but **Ctrl-C always works** to abort, regardless of TTY.
+
+> Skipping or aborting stops the in-progress TruffleHog scan immediately, unmounts the
+> current share cleanly, and records the interruption in `scan_errors.log` before moving on
+> (skip) or printing the final summary (abort). The one exception is the `mount` step itself
+> (typically a second or two) — a `q` keypress won't interrupt a `mount` call already in
+> flight, though Ctrl-C generally will, since it's delivered to the whole process group by
+> the terminal.
 
 ---
 
@@ -203,8 +228,11 @@ Each successfully scanned share produces a log file in the output folder:
   trufflehog_fileserver01_Finance.log        ← first (or only) successful credential
   trufflehog_fileserver01_Finance_2.log      ← second working credential (only with -a)
   trufflehog_nas.corp.local_Backups.log
-  scan_errors.log                            ← mount/scan failures (if any)
+  scan_errors.log                            ← mount/scan/skip/abort failures (if any)
 ```
+
+`scan_errors.log` also records shares that were skipped (`[SKIPPED]`) or cut short by an
+abort (`[ABORTED]`) via the interactive controls, alongside ordinary mount and scan failures.
 
 Each log file begins with a header identifying the share and the credential used:
 

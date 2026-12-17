@@ -8,6 +8,17 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Interactive run controls: type `s`+Enter to skip the share currently being scanned, `q`+Enter
+  (or Ctrl-C) to abort the entire run, and `p`+Enter (or just Enter) to print live progress
+  (elapsed time, shares processed, current target, success/fail/skip counts).
+- TruffleHog now runs as a background job internally (tracked by PID) so it can be signaled
+  and interrupted mid-scan rather than blocking as an uninterruptible foreground pipeline.
+- Skipped and aborted shares are recorded in `scan_errors.log` (`[SKIPPED]` / `[ABORTED]`) and
+  counted separately in the final run summary.
+- Graceful fallback when stdin isn't an interactive terminal (e.g. cron): a one-line notice is
+  printed and the `s`/`p` controls are disabled, while Ctrl-C-based abort remains available.
+
 ### Fixed
 - `trufflehog` could fail to be found (`command not found`) on subsequent invocations after
   being auto-installed, because `sudo` often resets `PATH` to a `secure_path` that excludes
