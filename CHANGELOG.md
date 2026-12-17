@@ -6,7 +6,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [1.1.0] - 2026-12-17
 
 ### Added
 - Interactive run controls: type `s`+Enter to skip the share currently being scanned, `q`+Enter
@@ -18,6 +18,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   counted separately in the final run summary.
 - Graceful fallback when stdin isn't an interactive terminal (e.g. cron): a one-line notice is
   printed and the `s`/`p` controls are disabled, while Ctrl-C-based abort remains available.
+- `-v` flag: verbose/debug mode that prints `[TRACE]` diagnostics for the interactive
+  skip/abort/status signal path (keyboard input received, signal handlers firing, return
+  codes propagating through `run_scan` → `scan_share` → the main loop). Off by default.
 
 ### Fixed
 - The background keyboard listener stopped reading further commands after relaying a single

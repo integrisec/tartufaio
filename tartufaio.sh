@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# scan_smb_shares.sh
+# tartufaio v1.1.0 — "il cacciatore di tartufi"
+# SMB share secret scanner (mounts shares and runs TruffleHog against them)
 #
 # Usage:
 #   sudo ./tartufaio.sh -i <shares_file> -o <output_folder> [OPTIONS]
@@ -46,6 +47,9 @@
 #   -a            Try ALL credentials against every share, even after a
 #                   successful mount. Each working credential gets its own
 #                   scan and log file (e.g. trufflehog_server_share_2.log).
+#   -v            Verbose/debug mode: print [TRACE] diagnostics for the
+#                   interactive skip/abort/status signal path (useful for
+#                   troubleshooting; noisy, off by default).
 #   -h            Show this help message
 #
 # ── Interactive controls (while running, type the letter then press Enter) ───
@@ -62,6 +66,8 @@
 #   - cifs-utils must be installable via apt or yum/dnf
 #   - Internet access to install trufflehog if not already present
 # ==============================================================================
+
+TARTUFAIO_VERSION="1.1.0"
 
 set -euo pipefail
 
@@ -83,6 +89,9 @@ success() { echo -e "${GREEN}[OK]${RESET}    $*"; }
 warn()    { echo -e "${YELLOW}[WARN]${RESET}  $*"; }
 error()   { echo -e "${RED}[ERROR]${RESET} $*" >&2; }
 die()     { error "$*"; exit 1; }
+# debug: only prints when -v/--verbose is enabled. Used for the [TRACE]
+# diagnostics along the interactive skip/abort/status signal path.
+debug()   { [[ "$VERBOSE" == true ]] && echo "[TRACE] $*" >&2; true; }
 
 # ── Defaults ───────────────────────────────────────────────────────────────────
 INPUT_FILE=""
@@ -94,6 +103,7 @@ SINGLE_DOMAIN="WORKGROUP"
 MOUNT_BASE="/mnt/smb_scan"
 MOUNT_POINT=""   # set in setup_mount_base
 TRY_ALL=false    # set to true with -a
+VERBOSE=false    # set to true with -v
 
 # Parallel arrays holding the parsed credential sets loaded at startup
 CRED_USERS=()
@@ -120,7 +130,7 @@ usage() {
 }
 
 # ── Argument parsing ───────────────────────────────────────────────────────────
-while getopts ":i:o:c:u:p:d:m:ah" opt; do
+while getopts ":i:o:c:u:p:d:m:avh" opt; do
     case $opt in
         i) INPUT_FILE="$OPTARG"   ;;
         o) OUTPUT_DIR="$OPTARG"   ;;
@@ -130,6 +140,7 @@ while getopts ":i:o:c:u:p:d:m:ah" opt; do
         d) SINGLE_DOMAIN="$OPTARG";;
         m) MOUNT_BASE="$OPTARG"   ;;
         a) TRY_ALL=true           ;;
+        v) VERBOSE=true           ;;
         h) usage ;;
         :) die "Option -$OPTARG requires an argument." ;;
         \?) die "Unknown option: -$OPTARG" ;;
@@ -287,6 +298,7 @@ load_credentials() {
 
 # ── Create output directory ────────────────────────────────────────────────────
 mkdir -p "$OUTPUT_DIR" || die "Cannot create output directory: $OUTPUT_DIR"
+info "tartufaio v${TARTUFAIO_VERSION}"
 info "Logs will be written to: $OUTPUT_DIR"
 
 # ── Install cifs-utils if needed ───────────────────────────────────────────────
@@ -396,7 +408,7 @@ stop_trufflehog() {
     (
         sleep "$KILL_GRACE_SECONDS"
         if kill -0 "$pid" 2>/dev/null; then
-            echo "[TRACE] watchdog: PID $pid still alive ${KILL_GRACE_SECONDS}s after SIGTERM — sending SIGKILL" >&2
+            debug "watchdog: PID $pid still alive ${KILL_GRACE_SECONDS}s after SIGTERM — sending SIGKILL"
             kill -KILL "$pid" 2>/dev/null || true
         fi
     ) &
@@ -410,7 +422,7 @@ on_skip() {
 
 # on_abort: stop the whole run after cleaning up the current share.
 on_abort() {
-    echo "[TRACE] on_abort fired  (was ABORT_REQUESTED=$ABORT_REQUESTED, TRUFFLEHOG_PID=$TRUFFLEHOG_PID)" >&2
+    debug "on_abort fired  (was ABORT_REQUESTED=$ABORT_REQUESTED, TRUFFLEHOG_PID=$TRUFFLEHOG_PID)"
     ABORT_REQUESTED=true
     warn "[ABORT] Abort requested — finishing current step and stopping..."
     stop_trufflehog
@@ -453,7 +465,7 @@ start_key_watcher() {
             cmd="${cmd,,}"
             cmd="${cmd#"${cmd%%[![:space:]]*}"}"
             cmd="${cmd%"${cmd##*[![:space:]]}"}"
-            echo "[TRACE] key watcher read: '$cmd'" >&2
+            debug "key watcher read: '$cmd'"
             case "$cmd" in
                 s|skip)        kill -USR1 "$MAIN_PID" 2>/dev/null || true ;;
                 q|quit|abort)  kill -INT  "$MAIN_PID" 2>/dev/null || true ;;
@@ -572,31 +584,31 @@ run_scan() {
     done
     TRUFFLEHOG_PID=""
 
-    echo "[TRACE] run_scan decision point: unc=$unc SKIP_CURRENT=$SKIP_CURRENT ABORT_REQUESTED=$ABORT_REQUESTED scan_exit=$scan_exit" >&2
+    debug "run_scan decision point: unc=$unc SKIP_CURRENT=$SKIP_CURRENT ABORT_REQUESTED=$ABORT_REQUESTED scan_exit=$scan_exit"
 
     if [[ "$SKIP_CURRENT" == true ]]; then
         warn "Scan of $unc skipped by user request."
         echo "[SKIPPED]      $unc  (credential: ${cred_label})" >> "${OUTPUT_DIR}/scan_errors.log"
-        echo "[TRACE] run_scan returning 2 (skipped)" >&2
+        debug "run_scan returning 2 (skipped)"
         return 2
     fi
 
     if [[ "$ABORT_REQUESTED" == true ]]; then
         warn "Scan of $unc interrupted — aborting run."
         echo "[ABORTED]      $unc  (credential: ${cred_label})" >> "${OUTPUT_DIR}/scan_errors.log"
-        echo "[TRACE] run_scan returning 3 (aborted)" >&2
+        debug "run_scan returning 3 (aborted)"
         return 3
     fi
 
     if [[ $scan_exit -eq 0 ]]; then
         success "Scan complete — log: $logfile"
-        echo "[TRACE] run_scan returning 0 (success)" >&2
+        debug "run_scan returning 0 (success)"
         return 0
     else
         warn "TruffleHog exited non-zero (check $logfile)"
         echo "[SCAN ERROR]   $unc  (credential: ${cred_label})" \
             >> "${OUTPUT_DIR}/scan_errors.log"
-        echo "[TRACE] run_scan returning 1 (scan error, exit=$scan_exit)" >&2
+        debug "run_scan returning 1 (scan error, exit=$scan_exit)"
         return 1
     fi
 }
@@ -673,7 +685,7 @@ scan_share() {
 
         local run_rc=0
         run_scan "$unc" "$cred_label" "$logfile" || run_rc=$?
-        echo "[TRACE] scan_share: run_scan returned run_rc=$run_rc  ABORT_REQUESTED=$ABORT_REQUESTED" >&2
+        debug "scan_share: run_scan returned run_rc=$run_rc  ABORT_REQUESTED=$ABORT_REQUESTED"
         do_umount "$unc"
 
         if [[ $run_rc -eq 2 ]]; then
@@ -696,7 +708,7 @@ scan_share() {
 
     CURRENT_SHARE_NAME=""
 
-    echo "[TRACE] scan_share: final result=$result for $unc" >&2
+    debug "scan_share: final result=$result for $unc"
 
     case "$result" in
         skipped)
@@ -778,7 +790,7 @@ main() {
 
         local rc=0
         scan_share "$line" || rc=$?
-        echo "[TRACE] main loop: scan_share('$line') rc=$rc  ABORT_REQUESTED=$ABORT_REQUESTED  CURRENT_SHARE_NUM=$CURRENT_SHARE_NUM" >&2
+        debug "main loop: scan_share('$line') rc=$rc  ABORT_REQUESTED=$ABORT_REQUESTED  CURRENT_SHARE_NUM=$CURRENT_SHARE_NUM"
 
         case $rc in
             0) (( SUCCESS_COUNT++ )) || true ;;
@@ -789,7 +801,7 @@ main() {
 
     done < "$INPUT_FILE"
 
-    echo "[TRACE] main loop exited: ABORT_REQUESTED=$ABORT_REQUESTED  CURRENT_SHARE_NUM=$CURRENT_SHARE_NUM" >&2
+    debug "main loop exited: ABORT_REQUESTED=$ABORT_REQUESTED  CURRENT_SHARE_NUM=$CURRENT_SHARE_NUM"
 
     echo
     if [[ "$ABORT_REQUESTED" == true ]]; then

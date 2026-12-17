@@ -101,6 +101,7 @@ sudo ./tartufaio.sh -i <shares_file> -o <output_folder> [OPTIONS]
 | `-d <domain>` | SMB domain/workgroup for use with `-u`/`-p` | `WORKGROUP` |
 | `-m <dir>` | Base directory for the mount point | `/mnt/smb_scan` |
 | `-a` | Try **all** credentials per share, not just the first that works | off |
+| `-v` | Verbose/debug mode — print `[TRACE]` diagnostics for the interactive skip/abort/status signal path (noisy; useful for troubleshooting) | off |
 | `-h` | Show help and exit | — |
 
 ### Credential priority
