@@ -380,12 +380,32 @@ print_status() {
 
 # ── Signal handlers for interactive controls ────────────────────────────────────
 # on_skip: abandon the share currently being scanned and move to the next one.
+# stop_trufflehog: send SIGTERM, then arm an independent watchdog that
+# escalates to SIGKILL after a grace period if the process is still alive.
+# Some TruffleHog versions log "shutting down" / "cleaned temporary
+# artifacts" on SIGTERM but then re-enter their scan loop instead of
+# actually exiting, requiring several signals before they truly stop. The
+# watchdog guarantees forward progress without depending on the user
+# pressing anything a second (or fifth) time.
+KILL_GRACE_SECONDS=5
+stop_trufflehog() {
+    local pid="$TRUFFLEHOG_PID"
+    [[ -z "$pid" ]] && return
+    kill -0 "$pid" 2>/dev/null || return
+    kill -TERM "$pid" 2>/dev/null || true
+    (
+        sleep "$KILL_GRACE_SECONDS"
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "[TRACE] watchdog: PID $pid still alive ${KILL_GRACE_SECONDS}s after SIGTERM — sending SIGKILL" >&2
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
+    ) &
+}
+
 on_skip() {
     SKIP_CURRENT=true
     warn "[SKIP] Skip requested — stopping current share scan..."
-    if [[ -n "$TRUFFLEHOG_PID" ]] && kill -0 "$TRUFFLEHOG_PID" 2>/dev/null; then
-        kill -TERM "$TRUFFLEHOG_PID" 2>/dev/null || true
-    fi
+    stop_trufflehog
 }
 
 # on_abort: stop the whole run after cleaning up the current share.
@@ -393,9 +413,7 @@ on_abort() {
     echo "[TRACE] on_abort fired  (was ABORT_REQUESTED=$ABORT_REQUESTED, TRUFFLEHOG_PID=$TRUFFLEHOG_PID)" >&2
     ABORT_REQUESTED=true
     warn "[ABORT] Abort requested — finishing current step and stopping..."
-    if [[ -n "$TRUFFLEHOG_PID" ]] && kill -0 "$TRUFFLEHOG_PID" 2>/dev/null; then
-        kill -TERM "$TRUFFLEHOG_PID" 2>/dev/null || true
-    fi
+    stop_trufflehog
 }
 
 # on_status: just report progress; does not interrupt anything.
