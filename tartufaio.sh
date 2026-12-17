@@ -416,14 +416,27 @@ start_key_watcher() {
     (
         # Reset inherited traps in the subshell so it only ever does its own job.
         trap - USR1 USR2 INT TERM
-        while IFS= read -r cmd < /dev/tty; do
+        # IMPORTANT: keep listening for the whole run, even after an abort is
+        # requested. The main script doesn't exit the instant 'q' is pressed
+        # (it finishes cleaning up the current share first), so the watcher
+        # needs to still be alive to relay a repeated 'q'/Ctrl-C if the user
+        # presses it again, and to keep 'p' (status) working throughout. It is
+        # only ever torn down by cleanup() when the whole script actually exits.
+        while true; do
+            if ! IFS= read -r cmd < /dev/tty; then
+                # /dev/tty closed, EOF, or became unreadable. Report this
+                # instead of dying silently, since a silently-dead watcher
+                # looks identical to "the user's keypress did nothing".
+                echo -e "\033[1;33m[WARN]\033[0m  Keyboard listener lost /dev/tty — 's'/'p'/'q' controls are no longer available (Ctrl-C still works)." >&2
+                break
+            fi
             # Trim whitespace and lowercase (pure bash, no extra processes)
             cmd="${cmd,,}"
             cmd="${cmd#"${cmd%%[![:space:]]*}"}"
             cmd="${cmd%"${cmd##*[![:space:]]}"}"
             case "$cmd" in
                 s|skip)        kill -USR1 "$MAIN_PID" 2>/dev/null || true ;;
-                q|quit|abort)  kill -INT  "$MAIN_PID" 2>/dev/null || true; break ;;
+                q|quit|abort)  kill -INT  "$MAIN_PID" 2>/dev/null || true ;;
                 p|status|"")   kill -USR2 "$MAIN_PID" 2>/dev/null || true ;;
             esac
         done
@@ -740,7 +753,7 @@ main() {
         case $rc in
             0) (( SUCCESS_COUNT++ )) || true ;;
             2) : ;;   # skip already counted inside scan_share
-            3) ABORT_REQUESTED=true ;;
+            3) ABORT_REQUESTED=true; break ;;   # stop immediately — don't wait for the next loop iteration
             *) (( FAIL_COUNT++ )) || true ;;
         esac
 

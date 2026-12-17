@@ -20,6 +20,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   printed and the `s`/`p` controls are disabled, while Ctrl-C-based abort remains available.
 
 ### Fixed
+- The background keyboard listener stopped reading further commands after relaying a single
+  `q` (abort), so a second `q`, `s`, or `p` typed later in the run had no effect and keypresses
+  just appeared as inert text — forcing the user to fall back on repeated physical Ctrl-C
+  presses. The listener now keeps running for the entire scan, including after an abort is
+  requested, and is only torn down when the script actually exits. It also now reports a
+  one-line warning if it ever genuinely loses access to `/dev/tty`, instead of dying silently.
+- The main loop now breaks immediately in the same iteration once a share reports it was
+  aborted, instead of waiting until the top of the next loop iteration to notice.
 - `-o <dir>` (and `-m <dir>`) with a trailing slash (e.g. `-o ~/secrets/`) produced a double
   slash in derived paths, such as `~/secrets//scan_errors.log`. Trailing slashes are now
   stripped right after argument validation.
