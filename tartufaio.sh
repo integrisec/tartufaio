@@ -144,6 +144,12 @@ done
 [[ -n "$OUTPUT_DIR" ]] || die "Output directory is required (-o)."
 [[ -f "$INPUT_FILE" ]] || die "Shares input file not found: $INPUT_FILE"
 
+# Strip any trailing slash(es) so later "${DIR}/file" concatenation never
+# produces a double slash (e.g. -o ~/secrets/ would otherwise yield
+# ~/secrets//scan_errors.log).
+OUTPUT_DIR="${OUTPUT_DIR%/}"
+MOUNT_BASE="${MOUNT_BASE%/}"
+
 # ── Split DOMAIN\user syntax out of a username ─────────────────────────────────
 # Accepts a username and the currently-resolved domain (pass "WORKGROUP" if no
 # explicit domain was given elsewhere). If the username contains a backslash
@@ -509,10 +515,28 @@ run_scan() {
     trufflehog filesystem "$MOUNT_POINT" > >(tee -a "$logfile") 2>&1 &
     TRUFFLEHOG_PID=$!
 
+    # IMPORTANT: `wait` returns as soon as ANY trapped signal is delivered
+    # while it's blocked — not only ones meant to interrupt it. Since this
+    # script traps SIGUSR2 for the 'p' (status) control, a plain status
+    # request would otherwise make `wait` return prematurely while trufflehog
+    # is still actually running, causing the share to be wrongly treated as
+    # finished and unmounted out from under an in-progress scan (visible as
+    # "pressing Enter for status also skips the share"). Loop until the
+    # process has genuinely exited, re-waiting if `wait` was interrupted by
+    # an unrelated signal.
     local scan_exit=0
-    if ! wait "$TRUFFLEHOG_PID"; then
-        scan_exit=$?
-    fi
+    while true; do
+        if wait "$TRUFFLEHOG_PID"; then
+            scan_exit=0
+        else
+            scan_exit=$?
+        fi
+
+        if kill -0 "$TRUFFLEHOG_PID" 2>/dev/null; then
+            continue   # still running — wait() was interrupted by an unrelated signal
+        fi
+        break
+    done
     TRUFFLEHOG_PID=""
 
     if [[ "$SKIP_CURRENT" == true ]]; then
@@ -570,8 +594,8 @@ scan_share() {
     local result="fail"  # fail | success | skipped | aborted
 
     info "──────────────────────────────────────────────────"
-    info "Target   : $unc  (share ${CURRENT_SHARE_NUM}/${TOTAL_SHARES})"
-    info "Mode     : $( [[ "$TRY_ALL" == true ]] && echo "try ALL credentials (-a)" || echo "stop at first success" )"
+    info "Target          : $unc  (share ${CURRENT_SHARE_NUM}/${TOTAL_SHARES})"
+    info "Credential mode : $( [[ "$TRY_ALL" == true ]] && echo "try ALL credentials (-a)" || echo "stop at first success" )"
     info "Trying $cred_count credential set(s)..."
     info "  [controls] 's'+Enter skip share | 'q'+Enter or Ctrl-C abort | 'p'+Enter status"
 
@@ -733,7 +757,7 @@ main() {
     echo -e "  ${RED}Failed${RESET}            : ${FAIL_COUNT}"
     echo -e "  ${YELLOW}Skipped${RESET}           : ${SKIP_COUNT}"
     echo -e "  Credential sets   : ${#CRED_USERS[@]}"
-    echo -e "  Mode              : $( [[ "$TRY_ALL" == true ]] && echo "try ALL credentials (-a)" || echo "stop at first success" )"
+    echo -e "  Credential mode   : $( [[ "$TRY_ALL" == true ]] && echo "try ALL credentials (-a)" || echo "stop at first success" )"
     echo -e "  Elapsed           : $(( SECONDS / 60 ))m $(( SECONDS % 60 ))s"
     echo -e "  Output folder     : ${OUTPUT_DIR}"
     [[ -f "${OUTPUT_DIR}/scan_errors.log" ]] && \

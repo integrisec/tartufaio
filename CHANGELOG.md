@@ -20,6 +20,18 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   printed and the `s`/`p` controls are disabled, while Ctrl-C-based abort remains available.
 
 ### Fixed
+- `-o <dir>` (and `-m <dir>`) with a trailing slash (e.g. `-o ~/secrets/`) produced a double
+  slash in derived paths, such as `~/secrets//scan_errors.log`. Trailing slashes are now
+  stripped right after argument validation.
+- Renamed the "Mode" summary label to "Credential mode" for clarity, since it describes the
+  credential-trying strategy (`-a` try-all vs. stop-at-first-success), not a general run mode.
+- Pressing Enter to check status (`p`) during a scan could cause the share to be wrongly
+  treated as finished and unmounted mid-scan, appearing as an unintended skip. Root cause:
+  Bash's `wait` builtin returns early when *any* trapped signal is delivered while it's
+  blocked — not only ones meant to interrupt it — so the SIGUSR2 status signal was
+  prematurely waking `wait` even though TruffleHog was still actually running. `run_scan`
+  now loops `wait` until the process has genuinely exited, re-waiting if it was interrupted
+  by an unrelated signal.
 - `trufflehog` could fail to be found (`command not found`) on subsequent invocations after
   being auto-installed, because `sudo` often resets `PATH` to a `secure_path` that excludes
   `/usr/local/bin`. The script now explicitly prepends `/usr/local/bin` to `PATH` at startup.
