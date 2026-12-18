@@ -43,6 +43,8 @@ multiple shares and credential sets need to be evaluated quickly.
 - Mounts shares **read-only** — no modifications to target systems
 - **Interactive run controls** — skip the current share, abort the whole run, or check
   progress at any time without killing the process (`s` / `q` / `p` + Enter)
+- **Resumable** (`-r`) — a run that was aborted or interrupted can be restarted and will
+  skip shares already completed instead of rescanning everything from the start
 - Cleans up mount points automatically, even on crash or Ctrl-C (`trap EXIT`)
 - Color-coded output; scan summary at the end
 - Log filenames encode the actual server and share name:
@@ -102,11 +104,34 @@ sudo ./tartufaio.sh -i <shares_file> -o <output_folder> [OPTIONS]
 | `-m <dir>` | Base directory for the mount point | `/mnt/smb_scan` |
 | `-a` | Try **all** credentials per share, not just the first that works | off |
 | `-v` | Verbose/debug mode — print `[TRACE]` diagnostics for the interactive skip/abort/status signal path (noisy; useful for troubleshooting) | off |
+| `-r` | Resume a previous run against the same `-o` folder, skipping shares already recorded as completed | off |
 | `-h` | Show help and exit | — |
 
 ### Credential priority
 
 `-c` credentials file > `-u`/`-p`/`-d` flags > interactive prompt
+
+---
+
+### Resuming an interrupted run (`-r`)
+
+Every run writes a hidden progress file, `<output_folder>/.tartufaio_progress`, with one line
+per finished share: its result (`success` / `fail` / `skipped`) and its UNC path. A share that
+was still in progress when the run was aborted, killed, or otherwise stopped is **not**
+recorded, so it gets retried.
+
+To continue a run that stopped partway through, rerun the same command with `-r` added:
+
+```bash
+sudo ./tartufaio.sh -i shares.txt -o ~/secrets -c creds.txt -r
+```
+
+Already-completed shares are skipped (and still counted in the final summary); only the
+remaining ones are (re)scanned.
+
+Starting a **new** run against the same `-o` folder *without* `-r` backs up any existing
+progress file (renamed with a timestamp suffix, e.g. `.tartufaio_progress.20261218110300.bak`)
+and starts fresh from share 1.
 
 ---
 
@@ -230,6 +255,7 @@ Each successfully scanned share produces a log file in the output folder:
   trufflehog_fileserver01_Finance_2.log      ← second working credential (only with -a)
   trufflehog_nas.corp.local_Backups.log
   scan_errors.log                            ← mount/scan/skip/abort failures (if any)
+  .tartufaio_progress                        ← hidden; tracks completed shares for -r
 ```
 
 `scan_errors.log` also records shares that were skipped (`[SKIPPED]`) or cut short by an

@@ -50,7 +50,21 @@
 #   -v            Verbose/debug mode: print [TRACE] diagnostics for the
 #                   interactive skip/abort/status signal path (useful for
 #                   troubleshooting; noisy, off by default).
+#   -r            Resume a previous run: skip any share already recorded as
+#                   completed (succeeded, failed, or skipped) in that output
+#                   folder's progress file, and continue from there.
 #   -h            Show this help message
+#
+# ── Resuming an interrupted run (-r) ──────────────────────────────────────────
+#   Every run writes a hidden progress file, <output_folder>/.tartufaio_progress,
+#   recording one line per share as it finishes: its result (success/fail/
+#   skipped) and its UNC path. A run that was aborted (q/Ctrl-C), killed, or
+#   just stopped partway through can be restarted with the same -i/-o and -r
+#   added; already-completed shares are skipped and only the remaining ones
+#   are (re)scanned.
+#
+#   Starting a new run against the same -o WITHOUT -r backs up any existing
+#   progress file (with a timestamp suffix) and starts fresh from share 1.
 #
 # ── Interactive controls (while running, type the letter then press Enter) ───
 #   s             Skip the share currently being scanned and move to the next
@@ -104,6 +118,9 @@ MOUNT_BASE="/mnt/smb_scan"
 MOUNT_POINT=""   # set in setup_mount_base
 TRY_ALL=false    # set to true with -a
 VERBOSE=false    # set to true with -v
+RESUME=false     # set to true with -r
+PROGRESS_FILE=""         # set once OUTPUT_DIR is known, in load_progress()
+declare -A COMPLETED_SHARES=()   # normalized UNC -> result (success|fail|skipped)
 
 # Parallel arrays holding the parsed credential sets loaded at startup
 CRED_USERS=()
@@ -130,7 +147,7 @@ usage() {
 }
 
 # ── Argument parsing ───────────────────────────────────────────────────────────
-while getopts ":i:o:c:u:p:d:m:avh" opt; do
+while getopts ":i:o:c:u:p:d:m:avrh" opt; do
     case $opt in
         i) INPUT_FILE="$OPTARG"   ;;
         o) OUTPUT_DIR="$OPTARG"   ;;
@@ -141,6 +158,7 @@ while getopts ":i:o:c:u:p:d:m:avh" opt; do
         m) MOUNT_BASE="$OPTARG"   ;;
         a) TRY_ALL=true           ;;
         v) VERBOSE=true           ;;
+        r) RESUME=true            ;;
         h) usage ;;
         :) die "Option -$OPTARG requires an argument." ;;
         \?) die "Unknown option: -$OPTARG" ;;
@@ -369,6 +387,44 @@ count_total_shares() {
         (( count++ )) || true
     done < "$INPUT_FILE"
     TOTAL_SHARES=$count
+}
+
+# ── Resume support (-r) ──────────────────────────────────────────────────────────
+# Tracks which shares have already been fully processed (success, failed scan,
+# or skipped) in a small progress file inside the output directory, so a run
+# that was aborted or interrupted can be restarted with -r and pick up where
+# it left off instead of rescanning everything from share 1.
+load_progress() {
+    PROGRESS_FILE="${OUTPUT_DIR}/.tartufaio_progress"
+
+    if [[ "$RESUME" == true && -f "$PROGRESS_FILE" ]]; then
+        local result unc loaded=0
+        while IFS=$'\t' read -r result unc || [[ -n "$result" ]]; do
+            [[ -z "$unc" ]] && continue
+            COMPLETED_SHARES["$unc"]="$result"
+            (( loaded++ )) || true
+        done < "$PROGRESS_FILE"
+        info "Resuming: ${loaded} previously-processed share(s) found — they will be skipped."
+    elif [[ "$RESUME" == true ]]; then
+        warn "Resume (-r) requested, but no progress file found at ${PROGRESS_FILE} — starting fresh."
+        : > "$PROGRESS_FILE"
+    else
+        if [[ -f "$PROGRESS_FILE" ]]; then
+            local backup="${PROGRESS_FILE}.$(date +%Y%m%d%H%M%S).bak"
+            mv "$PROGRESS_FILE" "$backup"
+            warn "Found an existing progress file from a previous run; moved it to $(basename "$backup")."
+            warn "Pass -r to resume from it instead of starting a fresh run."
+        fi
+        : > "$PROGRESS_FILE"
+    fi
+}
+
+# record_progress: mark a share as finished (success|fail|skipped) so a future
+# -r run knows to skip it.
+record_progress() {
+    local unc="$1" result="$2"
+    COMPLETED_SHARES["$unc"]="$result"
+    printf '%s\t%s\n' "$result" "$unc" >> "$PROGRESS_FILE"
 }
 
 # format_elapsed: render a count of seconds as "Xd Yh Zm Ws", omitting any
@@ -793,6 +849,7 @@ main() {
     install_cifs_utils
     install_trufflehog
     setup_mount_base
+    load_progress
     count_total_shares
     start_key_watcher
 
@@ -808,15 +865,29 @@ main() {
 
         (( CURRENT_SHARE_NUM++ )) || true
 
+        local norm_unc
+        norm_unc=$(normalize_unc "$line")
+
+        if [[ -n "${COMPLETED_SHARES[$norm_unc]+x}" ]]; then
+            local prev_result="${COMPLETED_SHARES[$norm_unc]}"
+            case "$prev_result" in
+                success) (( SUCCESS_COUNT++ )) || true ;;
+                skipped) (( SKIP_COUNT++ ))    || true ;;
+                *)       (( FAIL_COUNT++ ))    || true ;;
+            esac
+            info "Resuming — already processed [${prev_result}], skipping: $norm_unc  (share ${CURRENT_SHARE_NUM}/${TOTAL_SHARES})"
+            continue
+        fi
+
         local rc=0
         scan_share "$line" || rc=$?
         debug "main loop: scan_share('$line') rc=$rc  ABORT_REQUESTED=$ABORT_REQUESTED  CURRENT_SHARE_NUM=$CURRENT_SHARE_NUM"
 
         case $rc in
-            0) (( SUCCESS_COUNT++ )) || true ;;
-            2) : ;;   # skip already counted inside scan_share
-            3) ABORT_REQUESTED=true; break ;;   # stop immediately — don't wait for the next loop iteration
-            *) (( FAIL_COUNT++ )) || true ;;
+            0) (( SUCCESS_COUNT++ )) || true; record_progress "$norm_unc" "success" ;;
+            2) record_progress "$norm_unc" "skipped" ;;   # skip count already bumped inside scan_share
+            3) ABORT_REQUESTED=true; break ;;   # stop immediately — don't wait for the next loop iteration; this share is NOT recorded, so -r will retry it
+            *) (( FAIL_COUNT++ )) || true; record_progress "$norm_unc" "fail" ;;
         esac
 
     done < "$INPUT_FILE"

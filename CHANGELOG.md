@@ -23,6 +23,12 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   codes propagating through `run_scan` → `scan_share` → the main loop). Off by default.
 - The startup banner now shows the version number (`v${TARTUFAIO_VERSION}`), kept in sync
   automatically with future version bumps.
+- `-r` flag: resume a previous run. Every run now writes a hidden progress file
+  (`<output_folder>/.tartufaio_progress`) recording each share's result (success/fail/skipped)
+  as it finishes; a share still in progress when the run stopped is not recorded, so it's
+  retried. Passing `-r` against the same output folder skips shares already recorded as
+  completed instead of rescanning everything from share 1. Starting a new run *without* `-r`
+  backs up any existing progress file (timestamp-suffixed) before starting fresh.
 
 ### Changed
 - Elapsed time (in the `p`/status report and the final run summary) now breaks down into
