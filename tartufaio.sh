@@ -371,15 +371,30 @@ count_total_shares() {
     TOTAL_SHARES=$count
 }
 
+# format_elapsed: render a count of seconds as "Xd Yh Zm Ws", omitting any
+# leading units that are zero (so short runs still just show "Zm Ws" instead
+# of "0d 0h 2m 5s"), to keep long multi-hour/multi-day runs readable.
+format_elapsed() {
+    local total="$1"
+    local dd=$(( total / 86400 ))
+    local hh=$(( (total % 86400) / 3600 ))
+    local mm=$(( (total % 3600) / 60 ))
+    local ss=$(( total % 60 ))
+
+    local out=""
+    [[ $dd -gt 0 ]] && out+="${dd}d "
+    [[ $dd -gt 0 || $hh -gt 0 ]] && out+="${hh}h "
+    [[ $dd -gt 0 || $hh -gt 0 || $mm -gt 0 ]] && out+="${mm}m "
+    out+="${ss}s"
+    echo "$out"
+}
+
 # ── Status / progress report (triggered by 'p'+Enter, or SIGUSR2) ─────────────
 print_status() {
-    local elapsed=$SECONDS
-    local mm=$(( elapsed / 60 ))
-    local ss=$(( elapsed % 60 ))
     {
         echo
         echo -e "${BOLD}── Status ───────────────────────────────────────${RESET}"
-        echo "  Elapsed       : ${mm}m ${ss}s"
+        echo "  Elapsed       : $(format_elapsed "$SECONDS")"
         echo "  Progress      : ${CURRENT_SHARE_NUM} / ${TOTAL_SHARES} share(s)"
         echo "  Current share : ${CURRENT_SHARE_NAME:-(between shares)}"
         echo "  Succeeded     : ${SUCCESS_COUNT}"
@@ -820,7 +835,7 @@ main() {
     echo -e "  ${YELLOW}Skipped${RESET}           : ${SKIP_COUNT}"
     echo -e "  Credential sets   : ${#CRED_USERS[@]}"
     echo -e "  Credential mode   : $( [[ "$TRY_ALL" == true ]] && echo "try ALL credentials (-a)" || echo "stop at first success" )"
-    echo -e "  Elapsed           : $(( SECONDS / 60 ))m $(( SECONDS % 60 ))s"
+    echo -e "  Elapsed           : $(format_elapsed "$SECONDS")"
     echo -e "  Output folder     : ${OUTPUT_DIR}"
     [[ -f "${OUTPUT_DIR}/scan_errors.log" ]] && \
         echo -e "  ${YELLOW}Error log${RESET}         : ${OUTPUT_DIR}/scan_errors.log"

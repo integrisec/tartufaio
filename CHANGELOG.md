@@ -21,6 +21,15 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - `-v` flag: verbose/debug mode that prints `[TRACE]` diagnostics for the interactive
   skip/abort/status signal path (keyboard input received, signal handlers firing, return
   codes propagating through `run_scan` → `scan_share` → the main loop). Off by default.
+- The startup banner now shows the version number (`v${TARTUFAIO_VERSION}`), kept in sync
+  automatically with future version bumps.
+
+### Changed
+- Elapsed time (in the `p`/status report and the final run summary) now breaks down into
+  days/hours/minutes/seconds instead of only minutes/seconds, so a long run reads as
+  `19h 12m 16s` instead of `1152m 16s`. Leading zero units are omitted for short runs.
+- Spelling in README.md changed to American English (`authorised`/`Unauthorised` →
+  `authorized`/`Unauthorized`).
 
 ### Fixed
 - The background keyboard listener stopped reading further commands after relaying a single
